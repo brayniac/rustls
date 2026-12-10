@@ -10,6 +10,8 @@ use crate::crypto::cipher::{
 use crate::crypto::tls13::{Hkdf, HkdfExpander, OkmBlock, OutputLengthError};
 use crate::enums::{CipherSuite, ContentType, ProtocolVersion};
 use crate::error::Error;
+#[cfg(all(feature = "ring-scatter-seal", ring_separate_scatter))]
+use crate::msgs::message::OutboundChunks;
 use crate::msgs::message::{
     HEADER_SIZE, InboundPlainMessage, OutboundOpaqueMessage, OutboundPlainMessage, PrefixedPayload,
 };
@@ -195,6 +197,45 @@ struct Tls13MessageEncrypter {
     iv: Iv,
 }
 
+#[cfg(all(feature = "ring-scatter-seal", ring_separate_scatter))]
+impl Tls13MessageEncrypter {
+    /// Write the TLS 1.3 record for `plain` with inner content type `typ` to the
+    /// start of `out` and return its length: the header, the ciphertext of
+    /// `plain`, then the encrypted `typ` and the tag. `plain` is read where it is
+    /// and not copied into `out` first. Fails with `Error::EncryptError` before
+    /// sealing when `out` is shorter than the record.
+    fn encrypt_from(
+        &mut self,
+        plain: &[u8],
+        typ: ContentType,
+        seq: u64,
+        out: &mut [u8],
+    ) -> Result<usize, Error> {
+        #[cfg(test)]
+        tests::ENCRYPT_FROM_CALLS.with(|n| n.set(n.get() + 1));
+        let total_len = self.encrypted_payload_len(plain.len());
+        let out = out
+            .get_mut(..HEADER_SIZE + total_len)
+            .ok_or(Error::EncryptError)?;
+        let (header, body) = out.split_at_mut(HEADER_SIZE);
+        let aad = make_tls13_aad(total_len);
+        header.copy_from_slice(&aad);
+        let (ciphertext, extra_and_tag) = body.split_at_mut(plain.len());
+        let nonce = aead::Nonce::assume_unique_for_key(Nonce::new(&self.iv, seq).0);
+        self.enc_key
+            .seal_separate_scatter(
+                nonce,
+                aead::Aad::from(aad),
+                plain,
+                &typ.to_array(),
+                ciphertext,
+                extra_and_tag,
+            )
+            .map_err(|_| Error::EncryptError)?;
+        Ok(HEADER_SIZE + total_len)
+    }
+}
+
 struct Tls13MessageDecrypter {
     dec_key: aead::LessSafeKey,
     iv: Iv,
@@ -233,6 +274,10 @@ impl MessageEncrypter for Tls13MessageEncrypter {
         seq: u64,
         out: &mut [u8],
     ) -> Result<usize, Error> {
+        #[cfg(all(feature = "ring-scatter-seal", ring_separate_scatter))]
+        if let OutboundChunks::Single(plain) = msg.payload {
+            return self.encrypt_from(plain, msg.typ, seq, out);
+        }
         let total_len = self.encrypted_payload_len(msg.payload.len());
         let (inner, tag_out) = tls13_record_in(&msg, total_len, out)?;
         let nonce = aead::Nonce::assume_unique_for_key(Nonce::new(&self.iv, seq).0);
@@ -354,5 +399,62 @@ struct Len(usize);
 impl KeyType for Len {
     fn len(&self) -> usize {
         self.0
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use core::cell::Cell;
+
+    std::thread_local! {
+        /// Calls to `Tls13MessageEncrypter::encrypt_from` on this thread.
+        pub(super) static ENCRYPT_FROM_CALLS: Cell<usize> = const { Cell::new(0) };
+    }
+
+    /// With the `ring-scatter-seal` feature and a `ring` that has
+    /// `LessSafeKey::seal_separate_scatter`, `encrypt_into` seals a `Single`
+    /// payload from its slice and a `Multiple` payload through the copy;
+    /// otherwise it seals both through the copy. `crypto::cipher`'s tests check
+    /// that both ways give the bytes `encrypt` gives.
+    #[test]
+    fn encrypt_into_seals_single_payloads_from_the_slice() {
+        use alloc::vec;
+
+        use crate::crypto::cipher::{AeadKey, Iv, NONCE_LEN};
+        use crate::enums::{ContentType, ProtocolVersion};
+        use crate::msgs::message::{OutboundChunks, OutboundPlainMessage};
+
+        let scatter = cfg!(all(feature = "ring-scatter-seal", ring_separate_scatter));
+        let plain = [3u8; 100];
+        let parts: [&[u8]; 2] = [&plain[..40], &plain[40..]];
+        for suite in super::super::ALL_CIPHER_SUITES {
+            let Some(tls13) = suite.tls13() else {
+                continue;
+            };
+            let key = AeadKey::from([7u8; 32]).with_length(tls13.aead_alg.key_len());
+            let mut enc = tls13
+                .aead_alg
+                .encrypter(key, Iv::new([9u8; NONCE_LEN]));
+            let mut out = vec![0u8; 200];
+            for (payload, from_slice) in [
+                (OutboundChunks::Single(&plain), scatter),
+                (OutboundChunks::new(&parts), false),
+            ] {
+                let before = ENCRYPT_FROM_CALLS.with(Cell::get);
+                let msg = OutboundPlainMessage {
+                    typ: ContentType::ApplicationData,
+                    version: ProtocolVersion::TLSv1_3,
+                    payload,
+                };
+                enc.encrypt_into(msg, 0, &mut out)
+                    .unwrap();
+                assert_eq!(
+                    ENCRYPT_FROM_CALLS.with(Cell::get) - before,
+                    usize::from(from_slice),
+                    "{:?}",
+                    suite.suite()
+                );
+            }
+        }
     }
 }

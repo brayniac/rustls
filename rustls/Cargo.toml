@@ -29,6 +29,12 @@ logging = ["log"]
 prefer-post-quantum = ["aws_lc_rs"]
 read_buf = ["rustversion", "std"]
 ring = ["dep:ring", "webpki/ring"]
+# With the ring provider, seal a TLS 1.3 record whose payload is one slice from
+# that slice with `LessSafeKey::seal_separate_scatter`, without first copying it
+# into the record buffer. Only takes effect with a `ring` that has that function
+# and says so to build scripts (see build.rs); ring 0.17 on crates.io does not,
+# and with it this feature changes nothing.
+ring-scatter-seal = ["ring"]
 std = ["webpki/std", "pki-types/std", "once_cell/std"]
 tls12 = []
 zlib = ["dep:zlib-rs"]
@@ -134,5 +140,6 @@ unexpected_cfgs = { level = "warn", check-cfg = [
   "cfg(bench)",
   "cfg(coverage_nightly)",
   "cfg(read_buf)",
+  "cfg(ring_separate_scatter)",
   "cfg(rustls_docsrs)",
 ] }

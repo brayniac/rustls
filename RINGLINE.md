@@ -26,6 +26,16 @@ changes:
   copy the plaintext. For an `OutboundChunks::Multiple` payload, for
   ChaCha20-Poly1305, and when aws-lc-rs is in FIPS mode, the encrypter
   copies the plaintext into the buffer and seals it there.
+- With ring and the `ring-scatter-seal` feature, the TLS 1.3 encrypter's
+  `encrypt_into` does the same for every TLS 1.3 suite with
+  `LessSafeKey::seal_separate_scatter`, which ring 0.17 on crates.io does not
+  have. The feature takes effect only when the `ring` in the build has that
+  function and its build script prints `cargo:separate_scatter=1`, which
+  cargo passes to ringline-tls's build script as
+  `DEP_RING_CORE_<version>_SEPARATE_SCATTER`; a user patches such a `ring` in
+  with `[patch.crates-io]`. With crates.io ring, the feature changes nothing,
+  so `--all-features` builds and tests unchanged. Without the feature the
+  encrypter copies the plaintext into the buffer and seals it there.
 - In the unbuffered API, `ReadTraffic::next_record` lends each application-data
   record from the `incoming_tls` buffer it was decrypted in, without a copy.
   The record's bytes are reported in `AppDataRecord::discard`, not in
