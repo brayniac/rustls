@@ -35,7 +35,7 @@ changes:
   `cargo:separate_scatter=1`. Cargo passes that to ringline-tls's build
   script as `DEP_RING_CORE_<version>_SEPARATE_SCATTER`. Patch such a `ring`
   in with `[patch.crates-io]`. With crates.io ring the feature changes
-  nothing, so `--all-features` builds and tests as before. Without the
+  nothing, so `--all-features` builds and tests as without it. Without the
   feature the encrypter copies every payload into the buffer and seals it
   there.
 - In the unbuffered API, `ReadTraffic::next_record` lends each application-data
